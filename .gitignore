@@ -1,0 +1,15 @@
+# Videos y pesos (grandes o con derechos de terceros)
+*.mp4
+*.pt
+
+# Resultados generados
+posiciones.csv
+referencia.csv
+runs/
+resultados/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
