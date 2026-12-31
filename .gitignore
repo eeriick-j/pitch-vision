@@ -1,15 +1,19 @@
 # Videos y pesos (grandes o con derechos de terceros)
 *.mp4
+!inputs/clip.mp4
 *.pt
 
 # Resultados generados
 posiciones.csv
 referencia.csv
 runs/
-resultados/
+outputs/
 
 # Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Presentacion de la asignatura
+*.pptx

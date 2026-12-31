@@ -1,5 +1,5 @@
 """Marca puntos del campo en el primer fotograma y guarda la homografia.
-Uso: python calibrar.py clip.mp4
+Uso: python calibrar.py inputs/clip.mp4
 """
 import json
 import sys
@@ -57,9 +57,9 @@ def main(video):
     H, _ = cv2.findHomography(np.float32(imagen), np.float32(campo), cv2.RANSAC, 2.0)
     if H is None:
         sys.exit("No sale la homografia: revisa los puntos")
-    with open("homografia.json", "w") as f:
+    with open("inputs/homografia.json", "w") as f:
         json.dump(H.tolist(), f)
-    print(f"Guardado homografia.json con {len(imagen)} puntos")
+    print(f"Guardado inputs/homografia.json con {len(imagen)} puntos")
 
 
 if __name__ == "__main__":

@@ -1,72 +1,90 @@
+"""Deteccion + seguimiento + equipos + minimapa sobre un video de futbol.
+Uso: python main.py inputs/clip.mp4 [pesos.pt]
+Genera en outputs/: salida.mp4, posiciones.csv y los mapas de calor
+"""
 import csv
+import os
 import sys
+
 import cv2
 
-from src.campo import (a_metros, actualizar_homografia, cargar_homografia,
-                       dentro_del_campo, movimiento_camara)
+from src.campo import Campo, dentro_del_campo
 from src.deteccion import cargar_modelo, detectar
 from src.equipos import Equipos
+from src.mapa_calor import guardar_mapas
 from src.minimapa import campo_vacio, dibujar_punto, pegar_minimapa
 
 COLORES = {0: (0, 0, 255), 1: (255, 0, 0)}  # equipo 0 y equipo 1 (BGR)
+GRIS = (200, 200, 200)  # otro color o todavia sin decidir
+AMARILLO = (0, 255, 255)  # balon
 
-def main(video, pesos="yolo11s.pt"):
+
+def dibujar_caja(frame, caja, tid, color):
+    x1, y1, x2, y2 = caja
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    if tid >= 0:
+        cv2.putText(frame, str(tid), (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+
+def procesar(frame, modelo, clases, campo, equipos, mapa):
+    """Anota el fotograma y el minimapa. Devuelve las filas para el CSV."""
+    r = detectar(modelo, frame, clases)
+    limpio = frame.copy()  # sin cajas dibujadas, para medir colores
+    cajas = r.boxes.xyxy.int().tolist()
+    tipos = r.boxes.cls.int().tolist()
+    ids = r.boxes.id.int().tolist() if r.boxes.id is not None else [-1] * len(cajas)
+    campo.actualizar(limpio, cajas)
+
+    filas = []
+    for caja, c, tid in zip(cajas, tipos, ids):
+        x, y = campo.posicion(caja)
+        if not dentro_del_campo(x, y):
+            continue  # publico, banquillo...
+        clase = modelo.names[c]
+        es_balon = "ball" in clase
+        equipo = None
+        if not es_balon and tid >= 0:
+            equipo = equipos.clasificar(limpio, tid, caja)
+        color = AMARILLO if es_balon else COLORES.get(equipo, GRIS)
+
+        dibujar_caja(frame, caja, tid, color)
+        dibujar_punto(mapa, x, y, color, 3 if es_balon else 6)
+        filas.append([tid, clase, "" if equipo is None else equipo, round(x, 2), round(y, 2)])
+    return filas
+
+
+def main(video, pesos="pesos/yolo11s.pt"):
     modelo, clases = cargar_modelo(pesos)
-    H = cargar_homografia()
-    gris_antes, cajas_antes = None, []
+    campo = Campo()
+    base = campo_vacio()
 
     cap = cv2.VideoCapture(video)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    equipos = Equipos(memoria=round(fps))  # recuerda 1 segundo
     ancho, alto = int(cap.get(3)), int(cap.get(4))
-    salida = cv2.VideoWriter("salida.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (ancho, alto))
+    os.makedirs("outputs", exist_ok=True)
+    salida = cv2.VideoWriter("outputs/salida.mp4", cv2.VideoWriter_fourcc(*"mp4v"), fps, (ancho, alto))
+    equipos = Equipos(memoria=round(fps))  # recuerda 1 segundo
 
-    base = campo_vacio()
-    archivo = open("posiciones.csv", "w", newline="")
-    tabla = csv.writer(archivo)
-    tabla.writerow(["frame", "id", "clase", "equipo", "x_m", "y_m"])
-
-    n = 0
-    while True:
-        ok, frame = cap.read()
-        if not ok: break
-
-        r = detectar(modelo, frame, clases)
-        limpio = frame.copy()  # sin cajas dibujadas, para medir colores
-        mapa = base.copy()
-        cajas = r.boxes
-        # H se calibro en el primer fotograma: se actualiza con el movimiento de camara.
-        # El gris se calcula antes de dibujar, para no seguir puntos de las cajas pintadas.
-        gris = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if gris_antes is not None:
-            H = actualizar_homografia(H, movimiento_camara(gris_antes, gris, cajas_antes))
-        gris_antes, cajas_antes = gris, cajas.xyxy.int().tolist()
-        ids = cajas.id.int().tolist() if cajas.id is not None else [-1] * len(cajas)
-        for (x1, y1, x2, y2), c, tid in zip(cajas.xyxy.int().tolist(), cajas.cls.int().tolist(), ids):
-            x, y = a_metros(H, x1, x2, y2)
-            if not dentro_del_campo(x, y):
-                continue  # publico, banquillo...
-            es_balon = "ball" in modelo.names[c]
-            equipo = None
-            if not es_balon and tid >= 0:
-                equipo = equipos.clasificar(limpio, tid, (x1, y1, x2, y2))
-            # gris: otro color o todavia sin decidir
-            pintura = (0, 255, 255) if es_balon else COLORES.get(equipo, (200, 200, 200))
-            cv2.rectangle(frame, (x1, y1), (x2, y2), pintura, 2)
-            if tid >= 0:
-                cv2.putText(frame, str(tid), (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, pintura, 2)
-            dibujar_punto(mapa, x, y, pintura, 3 if es_balon else 6)
-            tabla.writerow([n, tid, modelo.names[c], "" if equipo is None else equipo,
-                            round(x, 2), round(y, 2)])
-        pegar_minimapa(frame, mapa)
-        salida.write(frame)
-        n += 1
-        if n % 25 == 0:
-            print(f"{n} fotogramas...", flush=True)
+    with open("outputs/posiciones.csv", "w", newline="") as archivo:
+        tabla = csv.writer(archivo)
+        tabla.writerow(["frame", "id", "clase", "equipo", "x_m", "y_m"])
+        n = 0
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            mapa = base.copy()
+            for fila in procesar(frame, modelo, clases, campo, equipos, mapa):
+                tabla.writerow([n, *fila])
+            pegar_minimapa(frame, mapa)
+            salida.write(frame)
+            n += 1
+            if n % 25 == 0:
+                print(f"{n} fotogramas...", flush=True)
     cap.release()
     salida.release()
-    archivo.close()
-    print(f"{n} fotogramas procesados -> salida.mp4 y posiciones.csv")
+    guardar_mapas()
+    print(f"{n} fotogramas procesados -> outputs/")
 
 
 if __name__ == "__main__":
